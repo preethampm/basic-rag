@@ -1,16 +1,3 @@
-# get the data
-# structure based chunking
-# convert the chunks into embeddings
-# store the embeddings in a vector database
-# use an ai model and give access to the database
-# user query input
-# convert the query into embeddings
-# match the embeddings in a vector database
-# retrieve important contextually information
-# pass the info for context to the ai model
-# let the ai model generate the ans
-# show the ans to the 
-
 import os
 from dotenv import load_dotenv
 from google import genai
@@ -18,30 +5,56 @@ import numpy as np
 import faiss
 
 load_dotenv(".env")
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY")) 
+client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
 
 with open("document.txt", "r", encoding="utf-8") as f:
     document = f.read()
 
 chunks = document.split("\n\n")
 
-embeddings = []
+if os.path.exists("index.faiss") and os.path.exists("chunks.txt"):
+    index = faiss.read_index("index.faiss")
+    with open("chunks.txt", "r", encoding="utf-8") as f:
+        chunks = f.read().split("\n---\n")
+    print("Loaded from disk")
+else:
+    result = client.models.embed_content( model="gemini-embedding-001", contents=chunks)
+    embeddings = [e.values for e in result.embeddings]
 
-# for model in client.models.list():
-#     print(model.name)
+    embedding_matrix = np.array(embeddings, dtype="float32")
+    dimension = embedding_matrix.shape[1]
+    index = faiss.IndexFlatL2(dimension)
+    index.add(embedding_matrix)
 
-for i in range(len(chunks)):
-    result = client.models.embed_content( model="gemini-embedding-001", contents=chunks[i])
-    embeddings.append(result.embeddings[0].values) # type: ignore
+    faiss.write_index(index, "index.faiss")
+    with open("chunks.txt", "w", encoding="utf-8") as f:
+        f.write("\n---\n".join(chunks))
+    print("Generated and saved to disk")
 
-# print(f"Number of embeddings: {len(embeddings)}")
-# print(f"Embedding size: {len(embeddings[0])}")
+query = input("Ask a question: ")
 
+query_result = client.models.embed_content(
+    model="gemini-embedding-001",
+    contents=query
+)
+query_embedding = np.array(query_result.embeddings[0].values, dtype="float32").reshape(1, -1)
 
-embedding_matrix = np.array(embeddings, dtype="float32")
+distances, indices = index.search(query_embedding, k=3)
 
-dimension = embedding_matrix.shape[1]
-index = faiss.IndexFlatL2(dimension)
-index.add(embedding_matrix) # type: ignore
+retrieved_chunks = [chunks[i] for i in indices[0]]
+context = "\n\n".join(retrieved_chunks)
 
-print(f"Vectors stored in index: {index.ntotal}")
+prompt = f"""You are a helpful assistant. Use the following context to answer the question.
+Only use the information provided in the context to answer. If the answer is not in the context, say you don't know.
+
+Context:
+{context}
+
+Question:
+{query}
+
+Answer:"""
+
+model = client.chats.create(model="gemini-flash-latest")
+response = model.send_message(prompt)
+print(response.text)
